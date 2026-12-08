@@ -270,6 +270,7 @@
     <string-array name="turn_mode_options">
         <item>@string/turn_mode_vk_link</item>
         <item>@string/turn_mode_wb</item>
+        <item>@string/turn_mode_vk_workspace</item>
     </string-array>
     <string-array name="turn_vk_credentials_profile_options">
         <item>@string/turn_vk_credentials_profile_web_app</item>
@@ -295,8 +296,23 @@
     <string name="turn_peer_type_proxy_v1">Proxy v1</string>
     <string name="turn_peer_type_wireguard">WireGuard</string>
     <string name="turn_server_mode">TURN server</string>
-    <string name="turn_mode_vk_link">VK Link</string>
-    <string name="turn_mode_wb">WB</string>
+    <string name="turn_mode_vk_link">VK Calls (account)</string>
+    <string name="vk_account_title">VK account</string>
+    <string name="vk_account_signed_in">Signed in · manage this session</string>
+    <string name="vk_account_signed_out">Sign in to use VK call links</string>
+    <string name="vk_account_verify">Check sign-in</string>
+    <string name="vk_account_verify_again">Open VK sign-in</string>
+    <string name="vk_account_sign_out">Sign out</string>
+    <string name="vk_account_login_instruction">Sign in on the VK page, then tap Check sign-in.</string>
+    <string name="vk_account_login_retry">VK could not verify the session. Finish signing in and check again.</string>
+    <string name="vk_account_load_error">Could not open the VK sign-in page.</string>
+    <string name="vk_account_load_retry">Open the other VK sign-in page</string>
+    <string name="vk_account_required">Sign in to VK in Settings, then reconnect the tunnel.</string>
+    <string name="vk_account_webview_required">Update Android System WebView to sign in.</string>
+    <string name="turn_mode_vk_workspace">VK WorkSpace (guest)</string>
+    <string name="turn_workspace_invite">WorkSpace guest invitation</string>
+    <string name="turn_workspace_invite_hint" translatable="false">https://calls.myteam.mail.ru/join/…</string>
+    <string name="turn_mode_wb">WB Stream (legacy)</string>
     <string name="turn_options">Options</string>
     <string name="turn_peer">Peer</string>
     <string name="turn_peer_hint">IP:Port</string>
@@ -346,7 +362,7 @@
     <string name="turn_wrap_key">WRAP key</string>
     <string name="turn_wrap_key_hint">64 hex chars; empty disables WRAP</string>
     <string name="turn_auto_switch">Auto switch TURN</string>
-    <string name="turn_auto_switch_vk_credentials">Auto switch VK credentials</string>
+    <string name="turn_auto_switch_vk_credentials">Use a pool of VK call links</string>
     <string name="turn_runtime_mode">Streams</string>
     <string name="turn_mode_checking_network">Checking network</string>
     <string name="turn_mode_starting_proxy">Starting TURN proxy</string>

@@ -320,9 +320,6 @@ func setVKCallLinks(primary string, pool string, enablePool bool) {
 	vkCallLinksState.links = links
 	vkCallLinksState.mu.Unlock()
 	turnLog("[VK Auth] VK call link pool configured: count=%d autoPool=%t", len(links), enablePool)
-	for i, link := range links {
-		turnLog("[VK Auth] VK call link #%d: %s", i+1, link)
-	}
 }
 
 func selectedVKCallLinks(primary string) []string {
@@ -531,7 +528,7 @@ func isVKRateLimitError(err error) bool {
 		return false
 	}
 	msg := err.Error()
-	return strings.Contains(msg, "error_code:29") || strings.Contains(strings.ToLower(msg), "rate limit")
+	return hasVKAPIErrorCode(err, 29) || strings.Contains(strings.ToLower(msg), "rate limit")
 }
 
 func isVKProfileRetryError(err error) bool {
@@ -542,12 +539,7 @@ func isVKProfileRetryError(err error) bool {
 }
 
 func isVKUnsupportedProfileError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "error_code:3") ||
-		strings.Contains(msg, "error_code:43")
+	return hasVKAPIErrorCode(err, 3) || hasVKAPIErrorCode(err, 43)
 }
 
 func shortVKProfileErrorReason(err error) string {
@@ -556,9 +548,9 @@ func shortVKProfileErrorReason(err error) string {
 	}
 	msg := err.Error()
 	switch {
-	case strings.Contains(msg, "error_code:3"):
+	case hasVKAPIErrorCode(err, 3):
 		return "error_code:3 Unknown method"
-	case strings.Contains(msg, "error_code:43"):
+	case hasVKAPIErrorCode(err, 43):
 		return "error_code:43 temporary unavailable"
 	default:
 		return msg
@@ -821,6 +813,9 @@ func fetchVkCredsSerialized(ctx context.Context, link string, streamID int) (str
 	vkRequestMu.Lock()
 	defer vkRequestMu.Unlock()
 
+	if err := ctx.Err(); err != nil {
+		return "", "", "", "", "", err
+	}
 	user, pass, addr, profile, usedLink, err := fetchVkCreds(ctx, link, streamID)
 	return user, pass, addr, profile, usedLink, err
 }
@@ -833,6 +828,7 @@ func fetchVkCreds(ctx context.Context, link string, streamID int) (string, strin
 	var usableErr error
 	var skippedErr error
 	links := selectedVKCallLinks(link)
+	guestDeniedLinks := 0
 	rememberErr := func(err error, skipped bool) {
 		if err == nil {
 			return
@@ -857,7 +853,11 @@ func fetchVkCreds(ctx context.Context, link string, streamID int) (string, strin
 		}
 	}
 
+nextLink:
 	for linkIndex, candidateLink := range links {
+		if err := ctx.Err(); err != nil {
+			return "", "", "", "", "", err
+		}
 		profiles := selectedVKCredentialsProfilesForLink(candidateLink)
 		for _, profile := range profiles {
 			profile = normalizeVKCredentialsProfile(profile)
@@ -904,8 +904,14 @@ func fetchVkCreds(ctx context.Context, link string, streamID int) (string, strin
 					return user, pass, addr, profile, candidateLink, nil
 				}
 
-				rememberErr(err, false)
 				noteRuntimeVKCredentialsProfileError(profile)
+				if hasVKAPIErrorCode(err, 9005) {
+					// Guest access is a property of the call, shared by all profiles.
+					guestDeniedLinks++
+					turnLog("[STREAM %d] [VK Auth] Guest access denied for link %d/%d (9005)", streamID, linkIndex+1, len(links))
+					continue nextLink
+				}
+				rememberErr(err, false)
 				turnLog("[STREAM %d] [VK Auth] Failed with link=%s profile=%s client_id=%s: %v", streamID, candidateLink, profile, creds.ClientID, err)
 
 				if strings.Contains(err.Error(), "CAPTCHA_WAIT_REQUIRED") {
@@ -943,6 +949,8 @@ func fetchVkCreds(ctx context.Context, link string, streamID int) (string, strin
 	}
 
 	switch {
+	case guestDeniedLinks > 0 && guestDeniedLinks == len(links):
+		return "", "", "", "", "", errVKGuestAccessDenied
 	case captchaWaitErr != nil:
 		lastErr = captchaWaitErr
 	case retryWaitErr != nil:
@@ -1016,7 +1024,7 @@ func getTokenChain(ctx context.Context, link string, streamID int, profile strin
 					return nil, fmt.Errorf("current-network JSON parse error: %w, body: %s", err, bodyPreview)
 				}
 				if errMsg, ok := resp["error"].(map[string]interface{}); ok {
-					return resp, fmt.Errorf("VK error: %v", errMsg)
+					return resp, newVKAPIError(errMsg)
 				}
 				turnLog("[STREAM %d] [VK Auth] Current-network POST succeeded for %s", streamID, requestURL)
 				return resp, nil
@@ -1150,7 +1158,7 @@ func getTokenChain(ctx context.Context, link string, streamID int, profile strin
 			return nil, fmt.Errorf("JSON parse error: %w, body: %s", err, bodyPreview)
 		}
 		if errMsg, ok := resp["error"].(map[string]interface{}); resp != nil && ok {
-			return resp, fmt.Errorf("VK error: %v", errMsg)
+			return resp, newVKAPIError(errMsg)
 		}
 		return resp, nil
 	}
@@ -1161,11 +1169,6 @@ func getTokenChain(ctx context.Context, link string, streamID int, profile strin
 	if err != nil {
 		turnLog("[STREAM %d] [VK Auth] Token 1 request failed: %v", streamID, err)
 		return "", "", "", err
-	}
-	// Check for VK API error in response
-	if errMsg, ok := resp["error"].(map[string]interface{}); ok {
-		turnLog("[STREAM %d] [VK Auth] Token 1 VK API error: %v", streamID, errMsg)
-		return "", "", "", fmt.Errorf("VK API error (token1): %v", errMsg)
 	}
 	dataRaw, ok := resp["data"]
 	if !ok {
@@ -1194,6 +1197,9 @@ func getTokenChain(ctx context.Context, link string, streamID int, profile strin
 	// getCallPreview - emulate browser behavior (HAR entry 189)
 	data = fmt.Sprintf("vk_join_link=https://vk.ru/call/join/%s&fields=photo_200&access_token=%s", url.QueryEscape(link), token1)
 	resp, err = doRequest(data, "https://api.vk.ru/method/calls.getCallPreview?v=5.275&client_id="+creds.ClientID)
+	if hasVKAPIErrorCode(err, 9005) {
+		return "", "", "", err
+	}
 	if err != nil {
 		turnLog("[STREAM %d] [VK Auth] getCallPreview request failed: %v", streamID, err)
 	} else {
@@ -1240,10 +1246,13 @@ func getTokenChain(ctx context.Context, link string, streamID int, profile strin
 		}
 
 		if errMsg, ok := resp["error"].(map[string]interface{}); ok {
+			apiErr := newVKAPIError(errMsg)
+			if apiErr.code != 14 {
+				return "", "", "", apiErr
+			}
 			captchaErr := ParseVkCaptchaError(errMsg)
 			if captchaErr == nil || !captchaErr.IsCaptchaError() {
-				turnLog("[STREAM %d] [VK Auth] Token 2 VK API error: %v", streamID, errMsg)
-				return "", "", "", fmt.Errorf("VK API error (token2): %v", errMsg)
+				return "", "", "", apiErr
 			}
 
 			solveMode, hasSolveMode := captchaSolveModeForAttempt(attempt, manualCaptcha, captchaClient != nil)

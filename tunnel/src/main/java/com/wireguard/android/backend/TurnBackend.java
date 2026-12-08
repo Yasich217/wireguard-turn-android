@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import org.json.JSONObject;
 import org.json.JSONTokener;
 
@@ -64,6 +65,105 @@ public final class TurnBackend {
     }
 
     private static volatile CaptchaHandler captchaHandler;
+    private static volatile Supplier<CookieManager> vkAccountCookies;
+
+    public static void setVkAccountCookies(Supplier<CookieManager> cookies) {
+        vkAccountCookies = cookies;
+    }
+
+    @Keep
+    @Nullable
+    public static String refreshVkWebToken() {
+        final Supplier<CookieManager> supplier = vkAccountCookies;
+        return refreshVkWebToken(supplier);
+    }
+
+    public static String verifyVkAccountSession(CookieManager cookies) {
+        return refreshVkWebToken(() -> cookies);
+    }
+
+    private static String refreshVkWebToken(@Nullable Supplier<CookieManager> supplier) {
+        final Context context = applicationContextRef.get();
+        final CookieManager cookies = supplier == null ? null : supplier.get();
+        if (cookies == null || context == null)
+            return wrapNetworkResponse(false, 401, "", "", "");
+        final Network network = selectPhysicalNetwork(context.getSystemService(ConnectivityManager.class));
+        if (network == null)
+            return wrapNetworkResponse(false, -1, "", "", "");
+
+        String fallback = wrapNetworkResponse(false, 401, "", "", "");
+        for (final String domain : new String[]{"vk.ru", "vk.com"}) {
+            final String origin = "https://" + domain;
+            final String endpoint = "https://login." + domain + "/?act=web_token";
+            final String cookie = cookies.getCookie(endpoint);
+            if (cookie == null || cookie.isBlank())
+                continue;
+            final String response = requestVkWebToken(supplier, cookies, context, network, origin, endpoint, cookie);
+            try {
+                final JSONObject envelope = new JSONObject(response);
+                final int status = envelope.getInt("status");
+                if (status == 200) {
+                    final JSONObject reply = new JSONObject(envelope.getString("body"));
+                    final JSONObject data = reply.optJSONObject("data");
+                    if ("okay".equals(reply.optString("type")) && data != null && !data.optString("access_token").isBlank())
+                        return response;
+                }
+                if (status != 401 && status != 403)
+                    fallback = response;
+            } catch (Exception ignored) {
+                fallback = response;
+            }
+        }
+        return fallback;
+    }
+
+    private static String requestVkWebToken(Supplier<CookieManager> supplier, CookieManager cookies, Context context,
+                                           Network network, String origin, String endpoint, String cookie) {
+        HttpURLConnection conn = null;
+        try {
+            if (supplier.get() != cookies)
+                return wrapNetworkResponse(false, 401, "", "", "");
+            conn = (HttpURLConnection) network.openConnection(new URL(endpoint));
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(6000);
+            conn.setDoOutput(true);
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Cookie", cookie);
+            conn.setRequestProperty("User-Agent", WebSettings.getDefaultUserAgent(context));
+            conn.setRequestProperty("Origin", origin);
+            conn.setRequestProperty("Referer", origin + "/");
+            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+            final byte[] body = "version=1&app_id=6287487&access_token=".getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(body.length);
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(body);
+            }
+            final int code = conn.getResponseCode();
+            // Apply cookie rotation to the same private profile the user logged in with.
+            if (supplier.get() == cookies) {
+                boolean updated = false;
+                for (final Map.Entry<String, List<String>> header : conn.getHeaderFields().entrySet()) {
+                    if ("Set-Cookie".equalsIgnoreCase(header.getKey())) {
+                        for (final String value : header.getValue())
+                            cookies.setCookie(endpoint, value);
+                        updated = true;
+                    }
+                }
+                if (updated)
+                    cookies.flush();
+            } else {
+                return wrapNetworkResponse(false, 401, "", "", "");
+            }
+            final String reply = code == 200 ? readResponseBody(conn.getInputStream(), 32768) : "";
+            return wrapNetworkResponse(code == 200, code, "", reply, "");
+        } catch (Exception ignored) {
+            return wrapNetworkResponse(false, -1, "", "", "");
+        } finally {
+            if (conn != null)
+                conn.disconnect();
+        }
+    }
 
     private TurnBackend() {
     }

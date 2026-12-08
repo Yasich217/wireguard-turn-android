@@ -137,6 +137,7 @@ class Application : android.app.Application() {
         // Load wg-go library BEFORE creating TurnProxyManager to avoid UnsatisfiedLinkError
         com.wireguard.android.util.SharedLibraryLoader.loadSharedLibrary(applicationContext, "wg-go")
         TurnBackend.setApplicationContext(applicationContext)
+        com.wireguard.android.turn.VkAccountSession.initialize(applicationContext)
         TurnBackend.setCaptchaHandler { cacheId, redirectUri ->
             CaptchaActivity.solveCaptcha(applicationContext, cacheId, redirectUri)
         }

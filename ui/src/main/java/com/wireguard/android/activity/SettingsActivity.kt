@@ -20,9 +20,12 @@ import com.wireguard.android.Application
 import com.wireguard.android.QuickTileService
 import com.wireguard.android.R
 import com.wireguard.android.backend.WgQuickBackend
+import com.wireguard.android.backend.Tunnel
+import com.wireguard.android.turn.VkAccountSession
 import com.wireguard.android.preference.PreferencesPreferenceDataStore
 import com.wireguard.android.util.AdminKnobs
 import kotlinx.coroutines.launch
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 /**
  * Interface for changing application-global persistent settings.
@@ -47,6 +50,21 @@ class SettingsActivity : AppCompatActivity() {
 
     class SettingsFragment : PreferenceFragmentCompat() {
 
+        override fun onResume() {
+            super.onResume()
+            updateVkAccountPreference()
+        }
+
+        private fun updateVkAccountPreference() {
+            findPreference<Preference>("vk_account")?.setSummary(
+                when {
+                    !VkAccountSession.isSupported() -> R.string.vk_account_webview_required
+                    VkAccountSession.isSignedIn -> R.string.vk_account_signed_in
+                    else -> R.string.vk_account_signed_out
+                },
+            )
+        }
+
         // Since this is pretty much abandoned by androidx, it never got updated for proper EdgeToEdge support,
         // which is enabled everywhere for API 35. So handle the insets manually here.
         override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
@@ -59,6 +77,33 @@ class SettingsActivity : AppCompatActivity() {
             preferenceManager.preferenceDataStore = PreferencesPreferenceDataStore(lifecycleScope, Application.getPreferencesDataStore())
             addPreferencesFromResource(R.xml.preferences)
             preferenceScreen.initialExpandedChildrenCount = 5
+
+            findPreference<Preference>("vk_account")?.setOnPreferenceClickListener {
+                if (!VkAccountSession.isSignedIn) {
+                    startActivity(Intent(requireContext(), VkAccountActivity::class.java))
+                } else {
+                    MaterialAlertDialogBuilder(requireContext())
+                        .setItems(arrayOf(getString(R.string.vk_account_verify_again), getString(R.string.vk_account_sign_out))) { _, choice ->
+                            if (choice == 0) {
+                                startActivity(Intent(requireContext(), VkAccountActivity::class.java))
+                            } else {
+                                val appContext = requireContext().applicationContext
+                                lifecycleScope.launch {
+                                    VkAccountSession.signOut(appContext)
+                                    val manager = Application.getTunnelManager()
+                                    for (tunnel in manager.getTunnels().toList()) {
+                                        val mode = tunnel.turnSettings?.mode
+                                        if (tunnel.state == Tunnel.State.UP && mode == "vk_link")
+                                            manager.setTunnelState(tunnel, Tunnel.State.DOWN)
+                                    }
+                                    updateVkAccountPreference()
+                                }
+                            }
+                        }
+                        .show()
+                }
+                true
+            }
 
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || QuickTileService.isAdded) {
                 val quickTile = preferenceManager.findPreference<Preference>("quick_tile")

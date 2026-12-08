@@ -15,6 +15,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.wireguard.android.R
 import com.wireguard.android.activity.CaptchaActivity
+import com.wireguard.android.activity.VkAccountActivity
 
 object TurnNotificationManager {
     private const val CAPTCHA_CHANNEL_ID = "turn_vk_captcha"
@@ -81,7 +82,7 @@ object TurnNotificationManager {
         }
     }
 
-    fun showTurnFailureNotification(context: Context, tunnelName: String, details: String? = null) {
+    fun showTurnFailureNotification(context: Context, tunnelName: String, details: String? = null, needsVkLogin: Boolean = false) {
         ensureChannels(context)
         // Error state must be single-source-of-truth: hide any pending captcha prompt.
         clearCaptchaNotification(context)
@@ -89,7 +90,12 @@ object TurnNotificationManager {
             action = TurnNotificationActionReceiver.ACTION_RETRY_TURN
             putExtra(TurnNotificationActionReceiver.EXTRA_TUNNEL_NAME, tunnelName)
         }
-        val pendingIntent = PendingIntent.getBroadcast(
+        val pendingIntent = if (needsVkLogin) PendingIntent.getActivity(
+            context,
+            tunnelName.hashCode(),
+            Intent(context, VkAccountActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        ) else PendingIntent.getBroadcast(
             context,
             tunnelName.hashCode(),
             intent,

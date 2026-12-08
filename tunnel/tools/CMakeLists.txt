@@ -9,7 +9,14 @@ add_link_options(LINKER:--build-id=none)
 add_link_options(LINKER:-z,max-page-size=16384 LINKER:-z,common-page-size=16384)
 add_compile_options(-Wall -Werror)
 
-add_executable(libwg-quick.so wireguard-tools/src/wg-quick/android.c ndk-compat/compat.c)
+# Android firewall apps can hold the xtables lock while wg-quick adds or removes
+# rules. Give those writes a bounded wait without changing the upstream checkout.
+set(WG_QUICK_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/wireguard-tools/src/wg-quick/android.c")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${WG_QUICK_SOURCE}")
+file(READ "${WG_QUICK_SOURCE}" WG_QUICK_ANDROID)
+string(REGEX REPLACE [["(ip6?tables) -([ID]) ]] [["\1 -w 5 -\2 ]] WG_QUICK_ANDROID "${WG_QUICK_ANDROID}")
+configure_file(wg-quick-android.c.in wg-quick-android.c @ONLY)
+add_executable(libwg-quick.so "${CMAKE_CURRENT_BINARY_DIR}/wg-quick-android.c" ndk-compat/compat.c)
 target_compile_options(libwg-quick.so PUBLIC -std=gnu11 -include ${CMAKE_CURRENT_SOURCE_DIR}/ndk-compat/compat.h -DWG_PACKAGE_NAME=\"${ANDROID_PACKAGE_NAME}\")
 target_link_libraries(libwg-quick.so -ldl)
 

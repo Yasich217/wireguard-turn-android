@@ -27,47 +27,25 @@ const (
 	wbUA   = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
 
-// WbTurnCred stores a single TURN credential
-type WbTurnCred struct {
-	URL      string
-	Username string
-	Password string
-}
-
-// wbFetch adapts fetchWbCreds to the fetchFunc signature
-func wbFetch(ctx context.Context, link string) (string, string, string, error) {
-	_ = link // WB doesn't use link parameter
+func wbFetch(ctx context.Context, udp bool) (string, string, string, error) {
 	creds, err := fetchWbCreds(ctx)
 	if err != nil {
 		return "", "", "", err
 	}
-	if len(creds) > 0 {
-		clean := strings.Split(creds[0].URL, "?")[0]
-		address := strings.TrimPrefix(strings.TrimPrefix(clean, "turn:"), "turns:")
-
-		// Resolve TURN server address through our custom DNS resolver
-		host, port, err := net.SplitHostPort(address)
-		if err == nil {
-			if ip := net.ParseIP(host); ip == nil {
-				resolvedIP, err := hostCache.Resolve(ctx, host)
-				if err != nil {
-					turnLog("[WB TURN DNS] Warning: failed to resolve TURN server %s: %v", host, err)
-				} else {
-					address = net.JoinHostPort(resolvedIP, port)
-					turnLog("[WB TURN DNS] Resolved TURN server %s -> %s", host, resolvedIP)
-				}
-			}
-		}
-
-		return creds[0].Username, creds[0].Password, address, nil
+	cred, address, err := wbSelectRelay(ctx, creds, udp, hostCache.Resolve)
+	if err != nil {
+		return "", "", "", err
 	}
-	return "", "", "", fmt.Errorf("no TURN credentials received from WB")
+	return cred.Username, cred.Password, address, nil
 }
 
 // wbHTTPClient creates a WB HTTP client with our custom DNS resolver and socket protection
 func wbHTTPClient(serverName string) *http.Client {
 	return &http.Client{
 		Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 		Transport: &http.Transport{
 			MaxIdleConns:        100,
 			MaxIdleConnsPerHost: 100,
@@ -104,7 +82,7 @@ func wbReq(ctx context.Context, client *http.Client, method, ep string, body []b
 	if port == "" {
 		port = "443"
 	}
-	finalURL := "https://" + resolvedIP + ":" + port + parsedURL.Path
+	finalURL := "https://" + net.JoinHostPort(resolvedIP, port) + parsedURL.EscapedPath()
 	if parsedURL.RawQuery != "" {
 		finalURL += "?" + parsedURL.RawQuery
 	}
@@ -135,28 +113,44 @@ func wbReq(ctx context.Context, client *http.Client, method, ep string, body []b
 
 	rs, err := client.Do(rq)
 	if err != nil {
-		return nil, err
+		return nil, wbRequestError(ctx, "HTTP request", err)
 	}
 	defer rs.Body.Close()
+	if rs.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP %d", rs.StatusCode)
+	}
 
 	var r io.Reader = rs.Body
 	if rs.Header.Get("Content-Encoding") == "gzip" {
-		if g, e := gzip.NewReader(rs.Body); e == nil {
-			defer g.Close()
-			r = g
+		g, err := gzip.NewReader(rs.Body)
+		if err != nil {
+			return nil, fmt.Errorf("invalid compressed WB Stream response")
 		}
+		defer g.Close()
+		r = g
 	}
 
-	b, err := io.ReadAll(r)
+	const maxResponse = 1 << 20
+	b, err := io.ReadAll(io.LimitReader(r, maxResponse+1))
 	if err != nil {
-		return nil, err
+		return nil, wbRequestError(ctx, "HTTP response read", err)
 	}
-
-	if rs.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %d: %s", rs.StatusCode, string(b))
+	if len(b) > maxResponse {
+		return nil, fmt.Errorf("WB Stream response is too large")
 	}
 
 	return b, nil
+}
+
+// Request and dial errors can include the complete URL with a room token.
+func wbRequestError(ctx context.Context, operation string, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if e, ok := err.(net.Error); ok && e.Timeout() {
+		return fmt.Errorf("%s timed out", operation)
+	}
+	return fmt.Errorf("%s failed", operation)
 }
 
 // fetchWbCreds performs the full WB credential acquisition flow
@@ -205,14 +199,11 @@ func fetchWbCreds(ctx context.Context) ([]WbTurnCred, error) {
 	if room.RoomID == "" {
 		return nil, fmt.Errorf("no room ID in response")
 	}
-	roomPreview := room.RoomID
-	if len(roomPreview) > 8 {
-		roomPreview = roomPreview[:8]
-	}
-	turnLog("[WB Auth] Room created: %s", roomPreview)
+	roomPath := url.PathEscape(room.RoomID)
+	turnLog("[WB Auth] Room created")
 
 	turnLog("[WB Auth] Step 3: Join room...")
-	_, err = wbReq(ctx, client, "POST", fmt.Sprintf("/api-room/api/v1/room/%s/join", room.RoomID),
+	_, err = wbReq(ctx, client, "POST", fmt.Sprintf("/api-room/api/v1/room/%s/join", roomPath),
 		[]byte("{}"), reg.AccessToken)
 	if err != nil {
 		return nil, fmt.Errorf("join room: %w", err)
@@ -221,7 +212,7 @@ func fetchWbCreds(ctx context.Context) ([]WbTurnCred, error) {
 	turnLog("[WB Auth] Step 4: Get room token...")
 	rr, err = wbReq(ctx, client, "GET", fmt.Sprintf(
 		"/api-room-manager/api/v1/room/%s/token?deviceType=PARTICIPANT_DEVICE_TYPE_WEB_DESKTOP&displayName=%s",
-		room.RoomID, url.QueryEscape(nm)), nil, reg.AccessToken)
+		roomPath, url.QueryEscape(nm)), nil, reg.AccessToken)
 	if err != nil {
 		return nil, fmt.Errorf("get token: %w", err)
 	}
@@ -240,10 +231,6 @@ func fetchWbCreds(ctx context.Context) ([]WbTurnCred, error) {
 	creds, err := wbLkICE(ctx, tok.RoomToken)
 	if err != nil {
 		return nil, fmt.Errorf("livekit ICE: %w", err)
-	}
-
-	for _, c := range creds {
-		turnLog("[WB Auth]   → %s", c.URL)
 	}
 
 	return creds, nil
@@ -271,11 +258,11 @@ func wbLkICE(ctx context.Context, token string) ([]WbTurnCred, error) {
 	if port == "" {
 		port = "443"
 	}
-	resolvedURL := "wss://" + resolvedIP + ":" + port + parsedURL.Path + "?" + parsedURL.RawQuery
+	resolvedURL := "wss://" + net.JoinHostPort(resolvedIP, port) + parsedURL.Path + "?" + parsedURL.RawQuery
 
 	turnLog("[WB WS DNS] Resolved %s -> %s", domain, resolvedIP)
 
-	conn, _, err := (&websocket.Dialer{
+	conn, resp, err := (&websocket.Dialer{
 		TLSClientConfig: &tls.Config{
 			ServerName: domain,
 		},
@@ -291,15 +278,24 @@ func wbLkICE(ctx context.Context, token string) ([]WbTurnCred, error) {
 		"Host":       {domain},
 	})
 	if err != nil {
-		return nil, err
+		if resp != nil {
+			resp.Body.Close()
+			return nil, fmt.Errorf("WebSocket handshake HTTP %d", resp.StatusCode)
+		}
+		return nil, wbRequestError(ctx, "WebSocket handshake", err)
 	}
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	conn.SetReadLimit(1 << 20)
 
 	for i := 0; i < 15; i++ {
-		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			return nil, wbRequestError(ctx, "WebSocket deadline", err)
+		}
 		_, msg, err := conn.ReadMessage()
 		if err != nil {
-			break
+			return nil, wbRequestError(ctx, "WebSocket read", err)
 		}
 		if creds := wbPbICE(msg); len(creds) > 0 {
 			return wbDedup(creds), nil

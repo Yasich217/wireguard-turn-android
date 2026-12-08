@@ -9,6 +9,9 @@
         android:key="version" />
     <com.wireguard.android.preference.ClearTurnSessionsPreference
         android:key="clear_turn_sessions" />
+    <Preference
+        android:key="vk_account"
+        android:title="@string/vk_account_title" />
     <com.wireguard.android.preference.ManualUpdatePreference
         android:key="manual_ota_update" />
     <CheckBoxPreference

@@ -134,19 +134,17 @@ var (
 )
 
 type startupTracker struct {
-	mu                sync.Mutex
-	totalStreams      int
-	anyReady          bool
-	forbiddenByStream map[int]struct{}
-	terminalFailure   bool
-	terminalByStream  map[int]string
+	mu               sync.Mutex
+	totalStreams     int
+	anyReady         bool
+	terminalFailure  bool
+	terminalByStream map[int]string
 }
 
 func newStartupTracker(totalStreams int) *startupTracker {
 	return &startupTracker{
-		totalStreams:      totalStreams,
-		forbiddenByStream: make(map[int]struct{}, totalStreams),
-		terminalByStream:  make(map[int]string, totalStreams),
+		totalStreams:     totalStreams,
+		terminalByStream: make(map[int]string, totalStreams),
 	}
 }
 
@@ -159,7 +157,7 @@ func (t *startupTracker) noteReady() {
 	t.mu.Unlock()
 }
 
-func (t *startupTracker) noteForbidden(streamID int) bool {
+func (t *startupTracker) noteFatal() bool {
 	if t == nil {
 		return false
 	}
@@ -168,9 +166,6 @@ func (t *startupTracker) noteForbidden(streamID int) bool {
 	if t.anyReady || t.terminalFailure {
 		return false
 	}
-	t.forbiddenByStream[streamID] = struct{}{}
-	// Forbidden IP is a hard relay-side rejection for current egress IP.
-	// During startup we fail fast on the first such error to avoid noisy retries.
 	t.terminalFailure = true
 	return true
 }
@@ -388,7 +383,8 @@ func setRuntimeError(err error) {
 		if strings.Contains(runtimeState.status.LastError, "CAPTCHA_WAIT_REQUIRED") &&
 			!strings.Contains(next, "CAPTCHA_WAIT_REQUIRED") &&
 			!isAllocationQuotaError(err) &&
-			!isForbiddenIPError(err) {
+			!isForbiddenIPError(err) &&
+			!errors.Is(err, errVKGuestAccessDenied) {
 			runtimeState.status.LastSyncUnix = time.Now().Unix()
 			return
 		}
@@ -751,7 +747,7 @@ func (s *stream) sendMetaFrame(conn *dtls.Conn, relayIP string, clientIP string)
 	}
 }
 
-func (s *stream) run(link string, peer *net.UDPAddr, udp bool, okchan chan<- struct{}, turnIp string, turnPort int) {
+func (s *stream) run(getCreds getCredsFunc, link string, peer *net.UDPAddr, udp bool, okchan chan<- struct{}, turnIp string, turnPort int) {
 	reconnectAttempt := 0
 	for {
 		select {
@@ -765,10 +761,7 @@ func (s *stream) run(link string, peer *net.UDPAddr, udp bool, okchan chan<- str
 			sCtx, sCancel := context.WithCancel(s.ctx)
 			defer sCancel()
 
-			if globalGetCreds == nil {
-				return fmt.Errorf("credentials function not initialized")
-			}
-			user, pass, addr, credProfile, err := globalGetCreds(sCtx, link, s.id)
+			user, pass, addr, credProfile, err := getCreds(sCtx, link, s.id)
 			if err != nil {
 				return fmt.Errorf("TURN creds failed: %w", err)
 			}
@@ -851,8 +844,16 @@ func (s *stream) run(link string, peer *net.UDPAddr, udp bool, okchan chan<- str
 		}()
 
 		if err != nil && s.ctx.Err() == nil {
+			if (errors.Is(err, errVKGuestAccessDenied) || isWorkspaceGuestError(err) ||
+				errors.Is(err, errVKAccountSignIn) || errors.Is(err, errVKAccountNoCalls)) && s.startup.noteFatal() {
+				setRuntimeError(err)
+				setRuntimeModeInfo("TURN credentials unavailable")
+				turnLog("[PROXY] %v", err)
+				cancelCurrentTurn()
+				return
+			}
 			setRuntimeError(err)
-			if isForbiddenIPError(err) && s.startup != nil && s.startup.noteForbidden(s.id) {
+			if isForbiddenIPError(err) && s.startup.noteFatal() {
 				setRuntimeModeInfo("TURN stopped due to relay error")
 				turnLog("[PROXY] Fatal startup error across all streams: %v", err)
 				cancelCurrentTurn()
@@ -877,7 +878,11 @@ func (s *stream) run(link string, peer *net.UDPAddr, udp bool, okchan chan<- str
 			} else {
 				turnLog("[STREAM %d] Error: %v. Reconnecting in %s...", s.id, err, backoff)
 			}
-			time.Sleep(backoff)
+			select {
+			case <-time.After(backoff):
+			case <-s.ctx.Done():
+				return
+			}
 		}
 	}
 }
@@ -891,6 +896,9 @@ func reconnectBackoff(err error, attempt int) time.Duration {
 		}
 		base = time.Duration(quotaBackoffSec) * time.Second
 		limit = 5 * time.Minute
+	} else if errors.Is(err, errVKGuestAccessDenied) || isWorkspaceGuestError(err) ||
+		errors.Is(err, errVKAccountSignIn) || isVKRateLimitError(err) {
+		return 5 * time.Minute
 	} else if isCaptchaWaitError(err) {
 		baseSec := captchaBackoffSec
 		if baseSec <= 0 {
@@ -1358,10 +1366,7 @@ func cancelCurrentTurn() {
 	}
 }
 
-// Global credentials function for mode selection (set by wgTurnProxyStart)
 type getCredsFunc func(context.Context, string, int) (string, string, string, string, error)
-
-var globalGetCreds getCredsFunc
 
 //export wgTurnProxyStart
 func wgTurnProxyStart(peerAddrC *C.char, vklinkC *C.char, vklinksC *C.char, modeC *C.char, n C.int, udp C.int, listenAddrC *C.char, turnIpC *C.char, turnPortC C.int, peerTypeC *C.char, streamsPerCredC C.int, watchdogTimeoutC C.int, vkCredProfileC *C.char, vkCredProfilesC *C.char, autoSwitchVKCredsC C.int, streamStartDelayMsC C.int, startupTimeoutSecC C.int, quotaBackoffSecC C.int, captchaBackoffSecC C.int, networkHandleC C.longlong, publicKeyC *C.char, keepaliveSecC C.int, wrapKeyHexC *C.char) int32 {
@@ -1394,6 +1399,12 @@ func wgTurnProxyStart(peerAddrC *C.char, vklinkC *C.char, vklinksC *C.char, mode
 	if streamsPerCred <= 0 {
 		streamsPerCred = 4
 	}
+	if mode != "wb" && mode != "vk_workspace" {
+		streamsPerCred = min(streamsPerCred, 10)
+		// In particular, never reuse allocations created before a sign-out
+		// or a change to the list of calls or relay settings.
+		invalidateAllCaches()
+	}
 	watchdogTimeout := int(watchdogTimeoutC)
 	streamStartDelayMs = int(streamStartDelayMsC)
 	if streamStartDelayMs < 0 || streamStartDelayMs > 5000 {
@@ -1414,10 +1425,12 @@ func wgTurnProxyStart(peerAddrC *C.char, vklinkC *C.char, vklinksC *C.char, mode
 	setVKCredentialsProfile(vkCredProfile)
 	setAutoSwitchVKCredentials(int(autoSwitchVKCredsC) != 0)
 	setVKCredentialsProfileOptions(vkCredProfiles)
-	setVKCallLinks(vklink, vklinks, autoSwitchVKCredentials)
-	beginVKCredentialsRun()
-	if links := selectedVKCallLinks(vklink); len(links) > 0 {
-		vklink = links[0]
+	if mode != "wb" && mode != "vk_workspace" {
+		setVKCallLinks(vklink, vklinks, autoSwitchVKCredentials)
+		beginVKCredentialsRun()
+		if links := selectedVKCallLinks(vklink); len(links) > 0 {
+			vklink = links[0]
+		}
 	}
 	if peerType == "" {
 		peerType = "proxy_v2_meta"
@@ -1443,17 +1456,22 @@ func wgTurnProxyStart(peerAddrC *C.char, vklinkC *C.char, vklinksC *C.char, mode
 	turnMutex.Unlock()
 
 	// Setup credentials function based on mode
+	var getCreds getCredsFunc
 	if mode == "wb" {
 		turnLog("[PROXY] Using WB (Wildberries) credential mode")
-		globalGetCreds = func(ctx context.Context, link string, streamID int) (string, string, string, string, error) {
-			user, pass, addr, err := wbFetch(ctx, link)
+		getCreds = func(ctx context.Context, link string, streamID int) (string, string, string, string, error) {
+			user, pass, addr, err := wbFetch(ctx, udp != 0)
 			return user, pass, addr, "", err
 		}
+	} else if mode == "vk_workspace" {
+		turnLog("[PROXY] Using VK WorkSpace guest credential mode")
+		getCreds = workspaceCredentials(ctx, vklink, udp != 0)
 	} else {
-		turnLog("[PROXY] Using VK Link credential mode")
-		globalGetCreds = func(ctx context.Context, lk string, streamID int) (string, string, string, string, error) {
-			return getVkCreds(ctx, lk, streamID)
-		}
+		turnLog("[PROXY] Using signed-in VK account")
+		links := selectedVKCallLinks(vklink)
+		getCreds = vkAccountCredentials(ctx, links, streamsPerCred, int(n), udp != 0, turnIp, turnPort)
+		// The provider applied the override before accounting for relay quotas.
+		turnIp, turnPort = "", 0
 	}
 
 	// Resolve peerAddr via cascading DNS (if it's a domain)
@@ -1550,7 +1568,7 @@ func wgTurnProxyStart(peerAddrC *C.char, vklinkC *C.char, vklinksC *C.char, mode
 			if ctx.Err() != nil {
 				return
 			}
-			go streams[i].run(link, peer, udp != 0, ok, turnIp, turnPort)
+			go streams[i].run(getCreds, link, peer, udp != 0, ok, turnIp, turnPort)
 			if streamStartDelayMs > 0 && i+1 < int(n) {
 				select {
 				case <-ctx.Done():

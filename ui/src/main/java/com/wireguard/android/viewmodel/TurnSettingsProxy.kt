@@ -271,7 +271,7 @@ class TurnSettingsProxy : BaseObservable, Parcelable {
         val parsedVkLinks = TurnSettings.parseVkCallHashes(vkLinks)
         val parsedVkCredentialsProfiles = TurnSettings.parseVkCredentialProfiles(vkCredentialsProfiles)
         val resolvedVkLink = vkLink.trim().ifBlank {
-            if (autoSwitchVkCredentials) parsedVkLinks.firstOrNull().orEmpty() else ""
+            if (mode == "vk_link" && autoSwitchVkCredentials) parsedVkLinks.firstOrNull().orEmpty() else ""
         }
 
         if (enabled) {

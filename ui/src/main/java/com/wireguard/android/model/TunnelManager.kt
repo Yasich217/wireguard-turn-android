@@ -152,12 +152,16 @@ class TunnelManager(
 
     suspend fun getTunnelConfig(tunnel: ObservableTunnel): Config = withContext(Dispatchers.Main.immediate) {
         val config = withContext(Dispatchers.IO) { configStore.load(tunnel.name) }
-        val extractedTurn = TurnConfigProcessor.extractTurnSettings(config)
-        if (extractedTurn != null) {
-            withContext(Dispatchers.IO) {
-                turnSettingsStore.save(tunnel.name, extractedTurn)
+        // The comments are an import format. Only migrate them when there is
+        // no saved TURN profile to preserve.
+        if (tunnel.turnSettings == null) {
+            val extractedTurn = TurnConfigProcessor.extractTurnSettings(config)
+            if (extractedTurn != null) {
+                withContext(Dispatchers.IO) {
+                    turnSettingsStore.save(tunnel.name, extractedTurn)
+                }
+                tunnel.onTurnSettingsChanged(extractedTurn)
             }
-            tunnel.onTurnSettingsChanged(extractedTurn)
         }
         tunnel.onConfigChanged(config)!!
     }

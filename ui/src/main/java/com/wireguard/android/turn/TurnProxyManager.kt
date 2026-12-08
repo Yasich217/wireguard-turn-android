@@ -339,7 +339,7 @@ class TurnProxyManager(private val context: Context) {
                 val effectiveWrapKey = settings.wrapKey.ifBlank { loadWrapKeyFallback(tunnelName) }
                 VkCaptchaProfileStore.loadIntoNative(context)
                 Log.d(TAG, "TURN WRAP for $tunnelName: enabled=${effectiveWrapKey.isNotBlank()}")
-                Log.d(TAG, "TURN VK hashes for $tunnelName: selected=${settings.vkLink}, pool=${settings.vkLinkOptions.size}, autoCreds=${settings.autoSwitchVkCredentials}, profiles=${settings.vkCredentialsProfiles.joinToString(",")}")
+                Log.d(TAG, "TURN credential source for $tunnelName: ${settings.mode}, call pool size=${settings.vkLinkOptions.size}")
 
                 if (!isLocalPortAvailable(settings.localPort)) {
                     val msg = "TURN local port ${settings.localPort} is already in use"
@@ -401,7 +401,10 @@ class TurnProxyManager(private val context: Context) {
                     true
                 } else {
                     val runtimeError = getRuntimeLastError()
-                    val msg = runtimeError?.takeIf { it.isNotBlank() }?.let {
+                    val needsVkLogin = runtimeError?.contains("VK_ACCOUNT_SIGN_IN_REQUIRED") == true
+                    val msg = if (needsVkLogin) {
+                        context.getString(com.wireguard.android.R.string.vk_account_required)
+                    } else runtimeError?.takeIf { it.isNotBlank() }?.let {
                         "Failed to start TURN proxy: $it"
                     } ?: "Failed to start TURN proxy (error $ret)"
                     Log.e(TAG, msg)
@@ -410,8 +413,8 @@ class TurnProxyManager(private val context: Context) {
                     // Explicitly stop native proxy to cancel any in-flight credential/captcha work.
                     TurnBackend.wgTurnProxyStop()
                     CaptchaCoordinator.blockForFailure()
-                    TurnNotificationManager.showTurnFailureNotification(context, tunnelName, msg)
-                    recordRuntimeError(tunnelName, msg)
+                    TurnNotificationManager.showTurnFailureNotification(context, tunnelName, msg, needsVkLogin = needsVkLogin)
+                    recordRuntimeError(tunnelName, msg, showMessage = needsVkLogin)
                     false
                 }
             } finally {
@@ -861,12 +864,14 @@ class TurnProxyManager(private val context: Context) {
         }
     }
 
-    fun recordRuntimeError(tunnelName: String, message: String) {
+    fun recordRuntimeError(tunnelName: String, message: String, showMessage: Boolean = false) {
         val instance = instances.getOrPut(tunnelName) { Instance() }
         val previous = instance.runtimeStatus
         val expected = previous.expectedStreams
         val active = previous.activeStreams.coerceAtLeast(0)
-        val mode = if (expected > 0) {
+        val mode = if (showMessage) {
+            message
+        } else if (expected > 0) {
             context.getString(
                 com.wireguard.android.R.string.turn_mode_stopped_streams,
                 active.coerceAtMost(expected),

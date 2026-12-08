@@ -2,7 +2,7 @@
 
 This is a specialized fork of the official [WireGuard Android](https://git.zx2c4.com/wireguard-android) client with integrated support for **VK TURN Proxy**.
 
-It encapsulates WireGuard traffic inside DTLS/TURN streams via VK Calls and WB Stream. This fork keeps the stock WireGuard UI, OTA updates, extended TURN status in the interface, and the additional metadata path used by `proxy_v2_meta`.
+It encapsulates WireGuard traffic inside DTLS/TURN streams via VK Calls and VK WorkSpace. This fork keeps the stock WireGuard UI, OTA updates, extended TURN status in the interface, and the additional metadata path used by `proxy_v2_meta`.
 
 ## Important Disclaimer
 
@@ -13,9 +13,10 @@ Unauthorized use of the VK Calls infrastructure (TURN servers) without explicit 
 ## Key Features
 
 - **Native Integration**: The TURN client is integrated directly into `libwg-go.so` for maximum performance and minimal battery impact.
-- **Two Authentication Modes**:
-  - **VK Link** — Automated retrieval of TURN credentials via VK Calls anonymous tokens.
-  - **WB** — Automated retrieval of TURN credentials via WB Stream API.
+- **Connection modes**
+  - **VK Calls (account)** — Join existing VK Calls links. Sign in once in app settings. The WebView profile holds the session on the device, and the app refreshes call tokens in the background. Sign in again if VK ends the session.
+  - **VK WorkSpace (guest)** — Connect with a full `https://calls.myteam.mail.ru/join/…` invitation that allows guests. Select this mode and paste the link. Disable TURN auto-switch in the profile when testing the TURN path specifically.
+  - **WB Stream (legacy)** — Retained for existing profiles. The relay can reject an external server address with TURN 403.
 - **Protocol Modes**:
   - **proxy_v2_meta** — our default mode, with extra metadata and server-side webhook/script hooks.
   - **proxy_v2** — Session ID based DTLS mode from the fork.
@@ -66,14 +67,13 @@ AllowedIPs = 0.0.0.0/0
 #@wgt:UseUDP = false
 #@wgt:IPPort = 1.2.3.4:56000
 #@wgt:VKLink = https://vk.com/call/join/...
-#@wgt:Mode = vk_link              # Auth mode: vk_link or wb
+#@wgt:Mode = vk_link              # vk_link (VK account) | vk_workspace (WorkSpace invite) | wb (legacy)
 #@wgt:PeerType = proxy_v2_meta     # proxy_v2_meta | proxy_v2 | proxy_v1 | wireguard
 #@wgt:StreamNum = 4
 #@wgt:LocalPort = 9000
 #@wgt:StreamsPerCred = 4           # Streams per credentials cache
 #@wgt:VKLinks = https://vk.com/call/join/...  # Multiple links, one per line
-#@wgt:VKCredentialsProfiles = web_app,mvk_app # VK credentials profile multi-select
-#@wgt:AutoSwitchVKCredentials = true          # Rotate profiles/links on VK limits
+#@wgt:AutoSwitchVKCredentials = true          # Use the saved VK link list
 #@wgt:AutoSwitchTURN = false                  # Auto-detect whether TURN is needed
 
 # Advanced settings (optional)
@@ -81,6 +81,15 @@ AllowedIPs = 0.0.0.0/0
 #@wgt:TurnPort = 19302              # Override TURN server port; empty = auto
 #@wgt:WatchdogTimeout = 30          # Inactivity timeout (sec, 0=disabled)
 #@wgt:WrapKey = <64 hex chars>      # SRTP-like WRAP key for DTLS modes
+```
+
+To test VK WorkSpace, duplicate the profile and replace these fields. Use an invitation for which the organizer allows guest access.
+
+```ini
+#@wgt:Mode = vk_workspace
+#@wgt:VKLink = https://calls.myteam.mail.ru/join/INVITE
+#@wgt:AutoSwitchVKCredentials = false
+#@wgt:AutoSwitchTURN = false
 ```
 
 **Note:** The `PeerType` parameter determines the operating mode:

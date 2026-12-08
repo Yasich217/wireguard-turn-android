@@ -39,9 +39,9 @@ jobs:
         go-version: '1.25'
         cache-dependency-path: tunnel/tools/libwg-go/go.sum
 
-    - name: Test shared WireGuard return path and watchdog
+    - name: Test TURN return path, watchdog, and credential protocol
       working-directory: tunnel/tools/libwg-go
-      run: go test -race local-peer.go local_peer_test.go
+      run: go test -race local-peer.go local_peer_test.go vk-api-error.go vk_api_error_test.go vk-workspace.go vk_workspace_test.go vk-account.go vk_account_test.go wb-relay.go wb_relay_test.go
 
     - name: Test amended-release cleanup
       run: python3 -m unittest discover -s scripts/tests

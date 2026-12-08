@@ -58,6 +58,7 @@ static jlong current_network_handle = 0;
 static char current_dns_csv[512] = {0};
 static jmethodID fetch_url_on_current_network_method;
 static jmethodID post_url_on_current_network_method;
+static jmethodID refresh_vk_web_token_method;
 static jmethodID on_captcha_required_method;
 static int kernel_mode_socket_routing = 0;
 
@@ -229,6 +230,7 @@ static void ensure_connectivity_manager(JNIEnv *env, jobject context_obj)
 		(*env)->DeleteLocalRef(env, tb_class);
 		fetch_url_on_current_network_method = (*env)->GetStaticMethodID(env, turn_backend_class_global, "fetchUrlOnCurrentNetwork", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
 		post_url_on_current_network_method = (*env)->GetStaticMethodID(env, turn_backend_class_global, "postUrlOnCurrentNetwork", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+		refresh_vk_web_token_method = (*env)->GetStaticMethodID(env, turn_backend_class_global, "refreshVkWebToken", "()Ljava/lang/String;");
 		on_captcha_required_method = (*env)->GetStaticMethodID(env, turn_backend_class_global, "onCaptchaRequired", "(ILjava/lang/String;)Ljava/lang/String;");
 		clear_pending_exception(env, "TurnBackend method lookup");
 	}
@@ -816,6 +818,42 @@ char *wgPostUrlWithCurrentNetwork(const char *raw_url, const char *post_data, co
 	}
 
 out:
+	if (attached)
+		(*java_vm)->DetachCurrentThread(java_vm);
+	return result;
+}
+
+char *wgRefreshVkWebToken(void)
+{
+	JNIEnv *env;
+	int attached = 0;
+	char *result = NULL;
+	jint status = (*java_vm)->GetEnv(java_vm, (void **)&env, JNI_VERSION_1_6);
+
+	if (status == JNI_EDETACHED) {
+		if ((*java_vm)->AttachCurrentThread(java_vm, &env, NULL) != JNI_OK)
+			return NULL;
+		attached = 1;
+	} else if (status != JNI_OK) {
+		return NULL;
+	}
+
+	if (turn_backend_class_global && refresh_vk_web_token_method) {
+		jstring response = (jstring)(*env)->CallStaticObjectMethod(env, turn_backend_class_global, refresh_vk_web_token_method);
+		if ((*env)->ExceptionCheck(env)) {
+			/* Java failures can mention session data. Do not log them. */
+			(*env)->ExceptionClear(env);
+		} else if (response) {
+			const char *body = (*env)->GetStringUTFChars(env, response, NULL);
+			if (body) {
+				result = strdup(body);
+				(*env)->ReleaseStringUTFChars(env, response, body);
+			} else if ((*env)->ExceptionCheck(env)) {
+				(*env)->ExceptionClear(env);
+			}
+			(*env)->DeleteLocalRef(env, response);
+		}
+	}
 	if (attached)
 		(*java_vm)->DetachCurrentThread(java_vm);
 	return result;

@@ -108,6 +108,11 @@
         </activity>
 
         <activity
+            android:name=".activity.VkAccountActivity"
+            android:exported="false"
+            android:label="@string/vk_account_title" />
+
+        <activity
             android:name=".activity.CaptchaActivity"
             android:exported="false"
             android:theme="@style/Theme.AppCompat.DayNight.NoActionBar"

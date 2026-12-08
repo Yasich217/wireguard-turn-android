@@ -173,7 +173,9 @@ data class TurnSettings(
             if (!settings.enabled) return settings
 
             require(settings.peer.isNotBlank()) { "TURN peer is empty" }
-            if (settings.mode != "wb") {
+            if (settings.mode == "vk_workspace") {
+                require(isWorkspaceInvite(settings.vkLink)) { "VK WorkSpace requires a guest invitation from calls.myteam.mail.ru" }
+            } else if (settings.mode != "wb") {
                 require(settings.vkLink.isNotBlank()) { "VK link is empty" }
                 if (settings.autoSwitchVkCredentials) {
                     require(settings.vkLinkOptions.isNotEmpty()) { "VK call hashes list is empty" }
@@ -232,6 +234,13 @@ data class TurnSettings(
             "official_android_app",
             "official_iphone_app",
         )
+
+        fun isWorkspaceInvite(raw: String): Boolean {
+            val uri = runCatching { java.net.URI(raw.trim()) }.getOrNull() ?: return false
+            return uri.scheme == "https" &&
+                uri.rawAuthority.equals("calls.myteam.mail.ru", ignoreCase = true) &&
+                uri.path?.matches(Regex("/join/[A-Za-z0-9_-]+")) == true
+        }
 
         fun normalizeVkCallHash(raw: String): String {
             val value = raw.trim()
